@@ -68,6 +68,7 @@ after a change):
 | `FM_GAIN` | `30` | tuner gain, dB |
 | `FM_PREBUFFER` | `2` | seconds a new listener gets at once: its cushion against network hiccups (and its delay) |
 | `FM_MPD` | `127.0.0.1:6600` | the MPD that plays the stream: after a restart of the service it is asked to play again if it was listening. Empty: off |
+| `FM_DEBUG` | off | `1`: every 10 s in the log, the audio the tuner made, and per listener how far ahead of real time it is, the longest send and what was dropped: to tell a slow clock from a stalling network |
 | `FM_CONFIG` | `~/.config/fm-radio` | station list, last frequency |
 
 ## HTTP
@@ -112,6 +113,10 @@ Docker containers often can't resolve `.local` names.
   -e signed -b 16 -c 1 - -t raw -r 48k - vol 3 | aplay -r 48000 -f S16_LE -t raw -c 1`
   (`-l` squelch, `-E pad` zeros while it is closed).
 - While MPD is paused it keeps the connection, so the tuner keeps running.
+- Over Wi-Fi a listener can stall for seconds (seen: a UNO Q on a DFS
+  5 GHz channel, sends blocked up to 8 s). The queue per listener is 5 s;
+  beyond that the oldest audio is dropped. A cable, or a non-DFS channel
+  (36–48) on the router, fixes it; `FM_DEBUG=1` shows it.
 
 ## License
 
