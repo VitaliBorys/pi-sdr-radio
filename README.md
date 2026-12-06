@@ -66,6 +66,7 @@ after a change):
 |---|---|---|
 | `FM_PORT` | `8001` | HTTP port |
 | `FM_GAIN` | `30` | tuner gain, dB |
+| `FM_PREBUFFER` | `2` | seconds a new listener gets at once: its cushion against network hiccups (and its delay) |
 | `FM_MPD` | `127.0.0.1:6600` | the MPD that plays the stream: after a restart of the service it is asked to play again if it was listening. Empty: off |
 | `FM_CONFIG` | `~/.config/fm-radio` | station list, last frequency |
 

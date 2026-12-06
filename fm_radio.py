@@ -62,7 +62,11 @@ STATIONS = os.path.join(CONFIG, "stations.txt")
 SCAN_NAMES = os.path.join(CONFIG, "scan-names.json")   # what the last scan named them
 CHUNK = 4096                 # bytes per read (audio, RDS)
 MPX_CHUNK = 16384            # bytes per read from rtl_fm: ~48 ms, bigger FFTs for stereo
-BUFFER_S = 2.0               # audio kept for a listener that falls behind
+BUFFER_S = 5.0               # audio kept for a listener that falls behind
+# A new listener first gets this much at once: the cushion that carries it
+# over Wi-Fi hiccups (the stream comes in real time, so a player could never
+# build one up by itself). It is also how much later than the air it plays.
+PREBUFFER_S = float(os.environ.get("FM_PREBUFFER", "2"))
 
 # Scan: a sweep of the band, then RDS on every peak for the station's name.
 SCAN_BAND = "87.5M:108M:100k"
@@ -527,9 +531,14 @@ class Radio:
             self.listeners += 1
         self.start()
         last_audio = time.monotonic()
+        prebuffer = int(PREBUFFER_S * AUDIO_BYTES_S)
         try:
             while True:
                 with self.audio_cv:
+                    # Until the cushion is there, wait for it (but not forever).
+                    while prebuffer and out[1] < prebuffer and time.monotonic() - last_audio < RETRY_S:
+                        self.audio_cv.wait(0.2)
+                    prebuffer = 0
                     while not out[0]:
                         self.audio_cv.wait(1)
                         if time.monotonic() - last_audio > RETRY_S:
