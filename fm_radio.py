@@ -1,18 +1,17 @@
 #!/usr/bin/env python3
 """
-FM radio for MPD: an RTL-SDR stick as one more internet-radio-like stream.
-
-Runs on the board itself (not in the App Lab container), as the systemd
-service fm-radio.service. Plain Python, no numpy.
+FM radio on an RTL-SDR stick, served over HTTP: MPD (or a phone, a PC)
+plays it like internet radio. Runs as the systemd service fm-radio
+(install.sh). Plain Python; numpy for stereo.
 
     RTL-SDR -> rtl_fm (FM demodulation, MPX at 171 kHz)
                  |-> redsea -> RDS: station name (PS), radiotext (RT)
                  '-> stereo.py (numpy): L/R from the 19 kHz pilot
                        -> sox: 15 kHz low-pass, 50 us de-emphasis, 48 kHz
-                            -> HTTP audio/L16 -> MPD
+                            -> HTTP audio/L16 -> listeners
 
 HTTP on port 8001:
-    /fm              the audio stream (MPD plays http://localhost:8001/fm)
+    /fm              the audio stream (MPD: http://<this machine>:8001/fm)
     /tune?f=107.5    switch to 107.5 MHz (the stream goes on)
     /status          JSON: frequency, RDS (station, artist, title), scan progress
     /stations        JSON: the station list
@@ -20,8 +19,8 @@ HTTP on port 8001:
                      ~/.config/fm-radio/stations.txt, "107.5 | Radio ZET" per
                      line: edit the names there, a new scan keeps them
 
-The tuner only runs while someone (MPD) is listening to /fm. Without numpy
-(sudo apt install python3-numpy) the sound is mono.
+The tuner only runs while someone listens to /fm; several can at once.
+Without numpy (sudo apt install python3-numpy) the sound is mono.
 """
 
 import collections
@@ -45,15 +44,19 @@ try:
 except ImportError:              # no numpy: mono
     StereoDecoder = None
 
-PORT = 8001
-BIND = "0.0.0.0"             # the App Lab container asks /status over the docker gateway
-GAIN = 30                    # tuner gain, dB (rtl_test -t lists the steps)
+# Settings from the environment (the installer puts them in /etc/default/fm-radio).
+PORT = int(os.environ.get("FM_PORT", "8001"))
+BIND = os.environ.get("FM_BIND", "0.0.0.0")       # all interfaces: other machines listen
+GAIN = float(os.environ.get("FM_GAIN", "30"))     # tuner gain, dB (rtl_test -t lists the steps)
+# The MPD that plays our stream, as host or host:port; after a restart we ask
+# it to play again if it was listening. Empty: don't.
+MPD_ADDR = os.environ.get("FM_MPD", "127.0.0.1:6600")
 MPX_RATE = 171000            # rtl_fm output: the whole FM baseband, as redsea wants it
 AUDIO_RATE = 48000
 DEFAULT_MHZ = 107.5
 IDLE_STOP_S = 10             # tuner off this long after the last listener left
 RETRY_S = 5                  # a listener without audio this long: start the tuner again
-CONFIG = os.path.expanduser("~/.config/fm-radio")
+CONFIG = os.path.expanduser(os.environ.get("FM_CONFIG", "~/.config/fm-radio"))
 STATE = os.path.join(CONFIG, "state.json")
 STATIONS = os.path.join(CONFIG, "stations.txt")
 SCAN_NAMES = os.path.join(CONFIG, "scan-names.json")   # what the last scan named them
@@ -71,8 +74,7 @@ SCAN_NO_RDS_S = 3            # ...or less if no RDS at all shows up by then
 SCAN_PS_SURE = 3             # the same name this many times: done early
 
 CHANNELS = 2 if StereoDecoder else 1
-MPD = ("127.0.0.1", 6600)
-STREAM_URL = f"http://localhost:{PORT}/fm"   # what MPD has in its queue
+STREAM_PATH = f":{PORT}/fm"   # MPD's queue has http://<this machine>:<port>/fm
 
 AUDIO_BYTES_S = AUDIO_RATE * 2 * CHANNELS
 MIME = f"audio/L16;rate={AUDIO_RATE};channels={CHANNELS}"   # raw PCM, MPD's pcm decoder
@@ -149,8 +151,7 @@ class Radio:
         self.mhz = self._load()
         self.procs = []
         self.gen = 0                 # pipeline generation: old threads stop on change
-        self.audio = collections.deque()
-        self.audio_bytes = 0
+        self.outs = []               # one buffer per listener: [deque, bytes]
         self.audio_cv = threading.Condition()
         self.listeners = 0
         self.last_listener = time.monotonic()
@@ -194,11 +195,12 @@ class Radio:
     def resume_mpd(self):
         """At start: if MPD was listening when we stopped, its stream broke
         and it stopped. If FM is still what it has, play it again."""
-        if not self.was_listened:
+        if not self.was_listened or not MPD_ADDR:
             return
         self._save()
+        host, _, port = MPD_ADDR.partition(":")
         try:
-            with socket.create_connection(MPD, timeout=5) as sock:
+            with socket.create_connection((host, int(port or 6600)), timeout=5) as sock:
                 f = sock.makefile("rw", encoding="utf-8", newline="\n")
                 f.readline()                          # OK MPD ...
 
@@ -213,7 +215,8 @@ class Radio:
                         k, _, v = line.partition(": ")
                         out.setdefault(k, v)
                     return out
-                if cmd("currentsong").get("file") == STREAM_URL and cmd("status").get("state") != "play":
+                file = cmd("currentsong").get("file", "")
+                if file.startswith("http") and file.endswith(STREAM_PATH) and cmd("status").get("state") != "play":
                     cmd("play")
                     log("MPD was listening before the restart: playing again")
         except OSError as exc:
@@ -345,10 +348,11 @@ class Radio:
             if not data:
                 break
             with self.audio_cv:
-                self.audio.append(data)
-                self.audio_bytes += len(data)
-                while self.audio_bytes > limit:          # a slow listener: drop the oldest
-                    self.audio_bytes -= len(self.audio.popleft())
+                for out in self.outs:                    # every listener gets its copy
+                    out[0].append(data)
+                    out[1] += len(data)
+                    while out[1] > limit:                # a slow listener: drop its oldest
+                        out[1] -= len(out[0].popleft())
                 self.audio_cv.notify_all()
 
     def _rds(self, gen, red):
@@ -514,24 +518,25 @@ class Radio:
 
     # --- listeners -------------------------------------------------------
     def listen(self, write):
-        """Send audio to one listener until it hangs up."""
+        """Send audio to one listener until it hangs up. Each listener has
+        its own buffer, so MPD and a phone can listen at the same time."""
+        out = [collections.deque(), 0]      # from now on, not old audio
+        with self.audio_cv:
+            self.outs.append(out)
         with self.lock:
             self.listeners += 1
         self.start()
-        with self.audio_cv:                 # start from now, not from old audio
-            self.audio.clear()
-            self.audio_bytes = 0
         last_audio = time.monotonic()
         try:
             while True:
                 with self.audio_cv:
-                    while not self.audio:
+                    while not out[0]:
                         self.audio_cv.wait(1)
                         if time.monotonic() - last_audio > RETRY_S:
                             break
-                    data = b"".join(self.audio)
-                    self.audio.clear()
-                    self.audio_bytes = 0
+                    data = b"".join(out[0])
+                    out[0].clear()
+                    out[1] = 0
                 if data:
                     last_audio = time.monotonic()
                     write(data)
@@ -541,6 +546,8 @@ class Radio:
         except (BrokenPipeError, ConnectionResetError, OSError):
             pass
         finally:
+            with self.audio_cv:
+                self.outs.remove(out)
             with self.lock:
                 self.listeners -= 1
                 self.last_listener = time.monotonic()

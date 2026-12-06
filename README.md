@@ -1,81 +1,117 @@
-# FM radio (RTL-SDR)
+# pi-sdr-radio
 
-An RTL-SDR stick (tested: RTL-SDR Blog V3, R820T2) as one more source for
-MPD. A small service on the board tunes the stick and serves the sound as an
-HTTP stream, so MPD treats it like internet radio: the knob, pause, the
-analyzer and the VU meters all work.
+FM radio on an RTL-SDR stick, served over the network: stereo, RDS
+(station name, the song on air), a station scan. The sound is an HTTP
+stream, so [MPD](https://www.musicpd.org) — or a PC on the same network —
+plays it like internet radio. Meant for a Raspberry Pi with the stick
+where the reception is good (a window, a balcony), the speakers elsewhere.
+
+It is the radio of [uno-q-mpd-spectrum](https://github.com/VitaliBorys/uno-q-mpd-spectrum)
+(MPD on an Arduino UNO Q with a spectrum analyzer and a remote: an FM menu
+with the stations, RDS on its screen), where it started out in
+`tools/fm-radio`; that history came along.
 
 ```
 RTL-SDR -> rtl_fm (FM demodulation, MPX at 171 kHz)
              |-> redsea -> RDS: station name, radiotext
              '-> stereo.py: left/right from the 19 kHz pilot (numpy)
                    -> sox: 15 kHz low-pass, 50 us de-emphasis, 48 kHz
-                        -> http://localhost:8001/fm (audio/L16) -> MPD
+                        -> http://<pi>:8001/fm (audio/L16) -> MPD, ...
 ```
 
-The tuner runs only while MPD listens to the stream, and stops 10 s after
-it disconnects. Stereo when the station sends the pilot and it is strong
-enough, else mono ("ST" next to the frequency on the screen). Without
-numpy (`sudo apt install python3-numpy`) always mono.
+The tuner runs only while someone listens, and stops 10 s after the last
+listener leaves. Several can listen at once. Stereo when the station sends
+the pilot and it is strong enough, else mono.
+
+Tested with an RTL-SDR Blog V3 (R820T2) on an Arduino UNO Q (Debian 13,
+Cortex-A53); a Raspberry Pi 5 (Raspberry Pi OS Lite 64-bit) is next.
 
 ## Setup
 
 ```sh
-sudo apt install rtl-sdr sox python3-numpy
-sudo usermod -aG plugdev arduino     # USB access to the stick; log in again
-rtl_test -t                          # should find the R820T tuner
+sudo apt install git rtl-sdr sox python3-numpy
+git clone https://github.com/VitaliBorys/pi-sdr-radio.git ~/pi-sdr-radio
 ```
 
-RDS needs redsea (not in Debian), built from source:
+Plug in the stick and check it (log in again first if `usermod` added you
+to `plugdev` – the installer does that too):
 
 ```sh
-sudo apt install git meson g++ libliquid-dev libsndfile1-dev nlohmann-json3-dev
+sudo usermod -aG plugdev $USER       # USB access to the stick
+rtl_test -t                          # "Found Rafael Micro R820T tuner"
+```
+
+RDS needs redsea (not in Debian), built from source (a few minutes on a
+Pi 5, ~10 on a UNO Q):
+
+```sh
+sudo apt install meson g++ pkg-config libliquid-dev libsndfile1-dev nlohmann-json3-dev
 git clone https://github.com/windytan/redsea.git ~/redsea
 cd ~/redsea && meson setup build && meson compile -C build && sudo meson install -C build
 ```
 
-Without redsea the radio plays, just without station names.
+Without redsea the radio plays, just without names.
 
-The service:
+The service (`fm-radio`, as your user, from where you cloned it):
 
 ```sh
-sudo cp ~/ArduinoApps/spectrum/tools/fm-radio/fm-radio.service /etc/systemd/system/
-sudo systemctl daemon-reload
-sudo systemctl enable --now fm-radio
+cd ~/pi-sdr-radio && sudo ./install.sh
 journalctl -u fm-radio -f            # its log
 ```
 
-## Use
+Settings are in `/etc/default/fm-radio` (`sudo systemctl restart fm-radio`
+after a change):
 
-From the remote: Menu → **FM** (greyed out while the stick is unplugged).
-The first time, pick **Scan for stations** (~1 min: a sweep of the band,
-then a few seconds on every peak for its RDS name). The list is saved in
-`~/.config/fm-radio/stations.txt` (`107.5 | Radio ZET` per line): rename
-or delete stations there; a new scan keeps the names you gave.
+| Setting | Default | |
+|---|---|---|
+| `FM_PORT` | `8001` | HTTP port |
+| `FM_GAIN` | `30` | tuner gain, dB |
+| `FM_MPD` | `127.0.0.1:6600` | the MPD that plays the stream: after a restart of the service it is asked to play again if it was listening. Empty: off |
+| `FM_CONFIG` | `~/.config/fm-radio` | station list, last frequency |
 
-On the Now playing screen: the station's RDS name, and the song on air
-from RadioText+ or the radiotext ("GRAMY: Artist - Title"; "next" and
-slogans are skipped).
+## HTTP
 
-By hand:
+| Path | |
+|---|---|
+| `/fm` | the stream: raw PCM, `audio/L16;rate=48000;channels=2` (MPD's pcm decoder) |
+| `/tune?f=107.5` | tune to 107.5 MHz; the stream goes on after a short gap |
+| `/status` | JSON: `mhz`, `running`, `listeners`, `name` (from the station list), `ps` (RDS name), `rt` (radiotext), `artist`, `title`, `pi`, `stereo`, `pilot`, `scan` (progress or null) |
+| `/stations` | JSON: `[{"mhz": 107.5, "name": "RadioZET"}, ...]` |
+| `/scan` | look for stations, ~1–2 min: a sweep of the band (`rtl_power`), then a few seconds on every peak for its RDS name. Stops the sound meanwhile |
+
+The station list is `~/.config/fm-radio/stations.txt`, `107.5 | Radio ZET`
+per line: rename or delete stations there; a new scan keeps names you
+changed.
+
+The song on air comes from RadioText+ when a station sends it, else from
+the radiotext ("GRAMY: Artist - Title"; "next" and slogans are skipped).
+
+## Listening
 
 ```sh
-curl "localhost:8001/tune?f=107.5"   # MHz
-mpc clear; mpc add http://localhost:8001/fm; mpc play
-curl localhost:8001/status           # frequency, RDS, scan progress
-curl localhost:8001/stations
-curl localhost:8001/scan             # stops the sound for the scan
+curl "http://<pi>:8001/tune?f=107.5"
+mpc clear; mpc add http://<pi>:8001/fm; mpc play     # on the MPD machine
+curl http://<pi>:8001/status
 ```
+
+Give the Pi a fixed address in the router (DHCP reservation): MPD and
+Docker containers often can't resolve `.local` names.
 
 ## Notes
 
-- `rtl_fm` takes ~60-70 % of one core.
-- Don't let `rtl_fm` resample to 48 kHz itself (`-r`) from a rate that
-  isn't a whole multiple: its resampler whistles. sox does it here.
-- Walkie-talkies (narrow FM, e.g. PMR446 channel 1) by hand, with the
-  service stopped (`sudo systemctl stop fm-radio`: one program at a time
-  can use the stick). Here `-r 48k` gave pure silence, so sox resamples:
+- Load: `rtl_fm` ~60 % of a Cortex-A53 core, the stereo decoder ~25 %,
+  sox ~10 %, redsea ~7 %; much less on a Pi 5.
+- Don't let `rtl_fm` resample to 48 kHz itself (`-r`): from a rate that
+  isn't a whole multiple its resampler whistles (wide FM), and here it gave
+  pure silence for narrow FM. sox resamples.
+- One program at a time can use the stick (`usb_claim_interface error -6`
+  = busy): stop the service for anything else (`sudo systemctl stop fm-radio`).
+- Walkie-talkies (narrow FM, e.g. PMR446 channel 1), by hand:
   `rtl_fm -M fm -f 446.00625M -s 16k -l 50 -E pad -g 40 - | sox -t raw -r 16k
-  -e signed -b 16 -c 1 - -t raw -r 48k - vol 3 | aplay -D plughw:CARD=QCC5125
-  -r 48000 -f S16_LE -t raw -c 1` (`-l` squelch, `-E pad` zeros while closed).
+  -e signed -b 16 -c 1 - -t raw -r 48k - vol 3 | aplay -r 48000 -f S16_LE -t raw -c 1`
+  (`-l` squelch, `-E pad` zeros while it is closed).
 - While MPD is paused it keeps the connection, so the tuner keeps running.
+
+## License
+
+MIT.
