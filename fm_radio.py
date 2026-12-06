@@ -79,9 +79,10 @@ SCAN_BAND = "87.5M:108M:100k"
 SCAN_SWEEP_S = 10            # rtl_power integration
 SCAN_ABOVE_DB = 6            # a peak this much above the band's median is a station
 SCAN_MAX = 30
-SCAN_RDS_S = 10              # how long to listen for a station's name...
-SCAN_NO_RDS_S = 3            # ...or less if no RDS at all shows up by then
-SCAN_PS_SURE = 3             # the same name this many times: done early
+SCAN_RDS_S = 12              # how long to listen for a station's name...
+SCAN_MIN_S = 7               # ...at least (a name said in parts needs a whole cycle),
+SCAN_NO_RDS_S = 3            # ...unless no RDS at all shows up by then
+SCAN_PS_SURE = 4             # after SCAN_MIN_S: the same one name this many times, done
 
 CHANNELS = 2 if StereoDecoder else 1
 STREAM_PATH = f":{PORT}/fm"   # MPD's queue has http://<this machine>:<port>/fm
@@ -112,19 +113,47 @@ def song_from_radiotext(text):
     return ("", body.strip()) if m else None
 
 
-def station_name(names):
-    """A name from the station names (PS) heard during the scan. A name seen
-    only once may carry a bit error ("Warsza}b"); some stations alternate
-    two or three words ("Radio", "Kolor") or scroll whole song titles."""
+JUNK_PS = re.compile(r"^(\d{1,2}[:.]\d{2}|[\W\d_]*)$")          # a clock, or no letters
+FREQ_PS = re.compile(r"^\d{2,3}([.,]\d{1,2})?\s*(fm|mhz)?$", re.I)  # "96.5FM": a fallback
+DECOR = "-<>*=~_|#. "                                              # "> ESKA <", "-KOLOR-"
+
+
+def station_name(names, texts=()):
+    """A name from the station names (PS) heard during the scan, in order,
+    and the radiotexts heard (they often spell the name out).
+    - A name seen once may carry a bit error ("Warsza}b"): not trusted.
+    - Clocks ("21:52") and names without letters are dropped; a frequency
+      ("96.5FM") only if there is nothing else.
+    - Two or three names in turn are one name said in parts ("RMF",
+      "Classic"): joined in their cycle's order, started where the
+      radiotext says ("RMF Classic"), else where we started hearing them.
+    - More: scrolling text; the most frequent part."""
+    names = [n.strip(DECOR) for n in names]
+    names = [n for n in names if n and not JUNK_PS.match(n)]
     counts = {}
     for n in names:
         counts[n] = counts.get(n, 0) + 1
     sure = [n for n in dict.fromkeys(names) if counts[n] >= 2]   # first-seen order
+    if any(not FREQ_PS.match(n) for n in sure):
+        sure = [n for n in sure if not FREQ_PS.match(n)]
     if not sure:
         return names[0] if names else ""
-    if len(sure) <= 3:
-        return " ".join(sure)[:24]
-    return max(sure, key=lambda n: counts[n])   # scrolling text: the most frequent part
+    if len(sure) == 1:
+        return sure[0]
+    if len(sure) > 3:
+        return max(sure, key=lambda n: counts[n])
+    cycle = [n for i, n in enumerate(names) if n in sure and (i == 0 or names[i - 1] != n)]
+    order = list(dict.fromkeys(cycle))
+    rotations = [order[i:] + order[:i] for i in range(len(order))]
+    flat = " ".join(t.lower() for t in texts)
+    flat_ns = flat.replace(" ", "")
+    for r in rotations:                          # the whole name in a radiotext
+        if " ".join(r).lower().replace(" ", "") in flat_ns:
+            return " ".join(r)[:24]
+    found = [(flat.find(r[0].lower()), r) for r in rotations if r[0].lower() in flat]
+    if found:                                    # else: the part the radiotext mentions first
+        return " ".join(min(found)[1])[:24]
+    return " ".join(order)[:24]
 
 
 def load_stations():
@@ -261,7 +290,9 @@ class Radio:
                     "artist": self.song[0], "title": self.song[1],
                     "pi": self.rds.get("pi", ""), "scan": self.scan,
                     "stereo": bool(self.decoder and self.decoder.blend > 0.5),
-                    "pilot": round(self.decoder.pilot, 4) if self.decoder else 0}
+                    "pilot": round(self.decoder.pilot, 4) if self.decoder else 0,
+                    "snr": round(self.decoder.snr, 1) if self.decoder else 0,
+                    "blend": round(self.decoder.blend, 2) if self.decoder else 0}
 
     # --- the pipeline ----------------------------------------------------
     def start(self):
@@ -343,9 +374,9 @@ class Radio:
             if len(data) % 2:
                 data, odd = data[:-1], data[-1:]
             sound = decoder.process(data) if decoder else data
-            if decoder and not said and decoder.blend >= 1:
+            if decoder and not said and decoder.blend > 0.5:
                 said = True
-                log(f"stereo, pilot {decoder.pilot:.3f}")
+                log(f"stereo, pilot {decoder.pilot:.3f}, snr {decoder.snr:.1f} dB")
             for p, b in ((sox, sound), (red, data)):
                 if p is None:
                     continue
@@ -406,6 +437,10 @@ class Radio:
                 log(f"debug: tuner made {made / AUDIO_BYTES_S:.3f} s of audio in {now - t:.3f} s")
                 for line in lines:
                     log("debug: " + line)
+                d = self.decoder
+                if d:
+                    log(f"debug: pilot {d.pilot:.3f} steady {d.steady:.2f} "
+                        f"snr {d.snr:.1f} dB blend {d.blend:.2f}")
             t = now
 
     def _rds(self, gen, red):
@@ -467,11 +502,16 @@ class Radio:
                     self.scan = {"phase": "rds", "step": i + 1, "of": len(peaks), "mhz": mhz}
                 ps, pi = self._listen_rds(mhz)
                 log(f"scan: {mhz} MHz {power:+.1f} dB  {ps or '-'}")
-                if ps or power >= SCAN_ABOVE_DB * 2:     # no RDS: keep only strong ones
+                # Without a name it isn't kept: every real station here sends
+                # RDS, and a strong carrier without (106.9 next to 107.5) was
+                # spill from a neighbour.
+                if ps:
                     found.append((mhz, ps, pi, power))
-            best = {}                # the same station (PI) on two frequencies: the stronger
+            # The same station on two frequencies (107.5 and a far 107.8): the
+            # stronger. Same name, not same PI: ESKA and ESKA2 shared one.
+            best = {}
             for mhz, ps, pi, power in found:
-                key = pi or mhz
+                key = ps.lower()
                 if key not in best or power > best[key][3]:
                     best[key] = (mhz, ps, pi, power)
             # A name edited by hand (not what the last scan gave) stays.
@@ -533,7 +573,7 @@ class Radio:
         red = subprocess.Popen([self.redsea, "-r", str(MPX_RATE)], stdin=rtl.stdout,
                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         rtl.stdout.close()
-        names, pi = [], ""           # every station name heard, in order
+        names, texts, pi = [], [], ""   # every station name and radiotext heard, in order
         t0 = time.monotonic()
         buf = b""
         try:
@@ -541,7 +581,8 @@ class Radio:
                 t = time.monotonic() - t0
                 if t > SCAN_RDS_S or (t > SCAN_NO_RDS_S and not pi):
                     break
-                if names and names.count(names[0]) >= SCAN_PS_SURE and len(set(names)) == 1:
+                if (t > SCAN_MIN_S and names and len(set(names)) == 1
+                        and len(names) >= SCAN_PS_SURE):
                     break
                 ready, _, _ = select.select([red.stdout], [], [], 0.5)
                 if not ready:
@@ -559,6 +600,8 @@ class Radio:
                     pi = g.get("pi", pi)
                     if g.get("ps", "").strip():
                         names.append(g["ps"].strip())
+                    if g.get("radiotext", "").strip():
+                        texts.append(g["radiotext"].strip())
         finally:
             for p in (red, rtl):
                 p.terminate()
@@ -567,7 +610,7 @@ class Radio:
                     p.wait(timeout=3)
                 except subprocess.TimeoutExpired:
                     p.kill()
-        return station_name(names), pi
+        return station_name(names, texts), pi
 
     # --- listeners -------------------------------------------------------
     def listen(self, write):

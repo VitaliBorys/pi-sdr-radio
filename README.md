@@ -21,7 +21,8 @@ RTL-SDR -> rtl_fm (FM demodulation, MPX at 171 kHz)
 
 The tuner runs only while someone listens, and stops 10 s after the last
 listener leaves. Several can listen at once. Stereo when the station sends
-the pilot and it is strong enough, else mono.
+a real pilot (not too weak, not too strong, steady) and the signal is
+clean; a weak, hissy station is blended towards mono, as any tuner does.
 
 Tested with an RTL-SDR Blog V3 (R820T2) on an Arduino UNO Q (Debian 13,
 Cortex-A53); a Raspberry Pi 5 (Raspberry Pi OS Lite 64-bit) is next.
@@ -77,9 +78,9 @@ after a change):
 |---|---|
 | `/fm` | the stream: raw PCM, `audio/L16;rate=48000;channels=2` (MPD's pcm decoder) |
 | `/tune?f=107.5` | tune to 107.5 MHz; the stream goes on after a short gap |
-| `/status` | JSON: `mhz`, `running`, `listeners`, `name` (from the station list), `ps` (RDS name), `rt` (radiotext), `artist`, `title`, `pi`, `stereo`, `pilot`, `scan` (progress or null) |
+| `/status` | JSON: `mhz`, `running`, `listeners`, `name` (from the station list), `ps` (RDS name), `rt` (radiotext), `artist`, `title`, `pi`, `stereo`, `pilot`, `snr` (pilot over the noise, dB), `blend` (0 mono .. 1 stereo), `scan` (progress or null) |
 | `/stations` | JSON: `[{"mhz": 107.5, "name": "RadioZET"}, ...]` |
-| `/scan` | look for stations, ~1–2 min: a sweep of the band (`rtl_power`), then a few seconds on every peak for its RDS name. Stops the sound meanwhile |
+| `/scan` | look for stations, ~1–2 min: a sweep of the band (`rtl_power`), then 7–12 s on every peak for its RDS name. Only stations with a name are kept, one per name (the stronger frequency); clocks and decorations are cleaned from names, and names sent in parts are joined ("RMF Classic"). Stops the sound meanwhile |
 
 The station list is `~/.config/fm-radio/stations.txt`, `107.5 | Radio ZET`
 per line: rename or delete stations there; a new scan keeps names you

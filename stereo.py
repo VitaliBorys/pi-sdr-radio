@@ -19,19 +19,31 @@ station's. Multiplying the MPX by it brings L-R down to 0-15 kHz.
 Everything above 15 kHz (pilot, leftovers at 38/57 kHz) is removed after
 this by sox's low-pass, so it isn't filtered here: the sum is linear.
 
-No pilot (a mono station, or too weak to trust): L = R = MPX.
+No pilot (a mono station), or one not to trust, or a weak station: mono.
+How much stereo comes from two looks at the pilot in each block:
+- is it a pilot at all: about 9 % of the deviation (~0.04 of full scale
+  here), steady in level. Noise or a neighbour's spill (seen: 106.9 next
+  to a strong 107.5, "pilot" 0.11) is neither;
+- how far it stands above the noise in the empty 16-18.5 kHz band. FM's
+  noise grows with frequency and L-R sits at 23-53 kHz, so a weak station
+  hisses much more in stereo: like any tuner we blend towards mono.
 """
 
 import numpy as np
 
 PILOT_HZ = 19000
 TAPS = 255                   # pilot filter: ~700 Hz wide at 171 kHz
-PILOT_MIN = 0.02             # pilot amplitude (of full scale) below which: mono
-STEREO_RAMP = 0.05           # per block: stereo fades in over ~0.5 s, mono at once
+PILOT_MIN = 0.02             # a pilot's amplitude (of full scale) is between these
+PILOT_MAX = 0.08
+PILOT_STEADY = 0.25          # ...and its level wobbles less than this (std / mean)
+SNR_MONO = 20.0              # pilot over the noise, dB: mono at or below this,
+SNR_STEREO = 35.0            # full stereo at or above this, a blend between
+BLEND_UP, BLEND_DOWN = 0.03, 0.2   # per block (~48 ms): in over ~1.5 s, out fast
 
 
 class StereoDecoder:
     def __init__(self, rate):
+        self.rate = rate
         n = np.arange(TAPS) - (TAPS - 1) / 2
         # Low-pass prototype (windowed sinc, +-350 Hz), shifted up to 19 kHz:
         # passes only +19 kHz, so the output is the pilot as a phasor.
@@ -43,6 +55,8 @@ class StereoDecoder:
         self.hist = np.zeros(TAPS - 1, dtype=np.float32)   # the filter's memory
         self.blend = 0.0             # 0 mono .. 1 stereo, follows the pilot
         self.pilot = 0.0             # last pilot amplitude, for /status
+        self.snr = 0.0               # pilot over the noise, dB
+        self.steady = 1.0            # the pilot level's wobble (std / mean)
 
     def process(self, mpx_bytes):
         """int16 MPX bytes -> interleaved int16 L R bytes (same rate)."""
@@ -56,14 +70,22 @@ class StereoDecoder:
         nfft = 1 << (len(buf) - 1).bit_length()
         if nfft not in self.H:
             self.H[nfft] = np.fft.fft(self.h, nfft).astype(np.complex64)
-        z = np.fft.ifft(np.fft.fft(buf, nfft) * self.H[nfft])[TAPS - 1:len(buf)]   # pilot phasor
+        X = np.fft.fft(buf, nfft)
+        z = np.fft.ifft(X * self.H[nfft])[TAPS - 1:len(buf)]   # pilot phasor
         mpx = buf[(TAPS - 1) // 2:(TAPS - 1) // 2 + len(x)]  # same delay as the filter
         power = np.abs(z) ** 2
         self.pilot = float(2 * np.sqrt(np.mean(power)))     # the pilot's amplitude
-        if self.pilot > PILOT_MIN:
-            self.blend = min(1.0, self.blend + STEREO_RAMP)
-        else:
-            self.blend = 0.0
+        amp = np.sqrt(power)
+        self.steady = float(np.std(amp) / max(np.mean(amp), 1e-9))
+        # The pilot's spectral peak over the mean of the empty band below it.
+        hz = len(X) / self.rate        # FFT bins per Hz
+        P = np.abs(X[:len(X) // 2]) ** 2
+        noise = P[int(16000 * hz):int(18500 * hz)].mean()
+        peak = P[int(18900 * hz):int(19100 * hz)].max()
+        self.snr = float(10 * np.log10(max(peak, 1e-20) / max(noise, 1e-20)))
+        real = PILOT_MIN < self.pilot < PILOT_MAX and self.steady < PILOT_STEADY
+        target = min(1.0, max(0.0, (self.snr - SNR_MONO) / (SNR_STEREO - SNR_MONO))) if real else 0.0
+        self.blend += max(-BLEND_DOWN, min(BLEND_UP, target - self.blend))
 
         if self.blend < 0.01:
             left = right = mpx
