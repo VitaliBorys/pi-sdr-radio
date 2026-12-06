@@ -85,6 +85,7 @@ SCAN_PS_SURE = 3             # the same name this many times: done early
 
 CHANNELS = 2 if StereoDecoder else 1
 STREAM_PATH = f":{PORT}/fm"   # MPD's queue has http://<this machine>:<port>/fm
+RESUME_S = 8                 # after a restart: how long to see MPD come back
 
 AUDIO_BYTES_S = AUDIO_RATE * 2 * CHANNELS
 MIME = f"audio/L16;rate={AUDIO_RATE};channels={CHANNELS}"   # raw PCM, MPD's pcm decoder
@@ -206,8 +207,11 @@ class Radio:
         self.stop()
 
     def resume_mpd(self):
-        """At start: if MPD was listening when we stopped, its stream broke
-        and it stopped. If FM is still what it has, play it again."""
+        """At start: if MPD was listening when we stopped, its stream broke.
+        If FM is still what it has, have it play again. MPD may still be
+        "playing" for a while (with repeat on it keeps retrying while we were
+        down), so for up to RESUME_S: if it hasn't connected to us, stop and
+        play it."""
         if not self.was_listened or not MPD_ADDR:
             return
         self._save()
@@ -228,10 +232,20 @@ class Radio:
                         k, _, v = line.partition(": ")
                         out.setdefault(k, v)
                     return out
-                file = cmd("currentsong").get("file", "")
-                if file.startswith("http") and file.endswith(STREAM_PATH) and cmd("status").get("state") != "play":
-                    cmd("play")
-                    log("MPD was listening before the restart: playing again")
+                end = time.monotonic() + RESUME_S
+                while time.monotonic() < end:
+                    time.sleep(1)
+                    if self.listeners:
+                        return                        # it came back by itself
+                    song = cmd("currentsong")
+                    file = song.get("file", "")
+                    if not (file.startswith("http") and file.endswith(STREAM_PATH)):
+                        return                        # it plays something else now
+                    if cmd("status").get("state") == "stop" or time.monotonic() > end - RESUME_S / 2:
+                        cmd("stop")
+                        cmd(f"play {song.get('Pos', 0)}")
+                        log("MPD was listening before the restart: playing again")
+                        return
         except OSError as exc:
             log(f"MPD: {exc}")
 
