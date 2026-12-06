@@ -67,6 +67,12 @@ BUFFER_S = 5.0               # audio kept for a listener that falls behind
 # over Wi-Fi hiccups (the stream comes in real time, so a player could never
 # build one up by itself). It is also how much later than the air it plays.
 PREBUFFER_S = float(os.environ.get("FM_PREBUFFER", "2"))
+# FM_DEBUG=1: every DEBUG_S, how much audio the tuner made (should be
+# DEBUG_S seconds: less = its clock is slow) and, per listener, how far
+# ahead of real time we have sent (its cushion), what waits in our queue
+# (the network not taking it) and the longest send.
+DEBUG = os.environ.get("FM_DEBUG", "") not in ("", "0")
+DEBUG_S = 10
 
 # Scan: a sweep of the band, then RDS on every peak for the station's name.
 SCAN_BAND = "87.5M:108M:100k"
@@ -155,7 +161,8 @@ class Radio:
         self.mhz = self._load()
         self.procs = []
         self.gen = 0                 # pipeline generation: old threads stop on change
-        self.outs = []               # one buffer per listener: [deque, bytes]
+        self.outs = []               # one buffer per listener: [deque, bytes, stats]
+        self.made = 0                # audio bytes from sox since the last debug line
         self.audio_cv = threading.Condition()
         self.listeners = 0
         self.last_listener = time.monotonic()
@@ -169,6 +176,8 @@ class Radio:
         if not StereoDecoder:
             log("numpy not found: mono")
         threading.Thread(target=self._idle_watch, daemon=True).start()
+        if DEBUG:
+            threading.Thread(target=self._debug, daemon=True).start()
 
     # --- state -----------------------------------------------------------
     def _load(self):
@@ -352,12 +361,38 @@ class Radio:
             if not data:
                 break
             with self.audio_cv:
+                self.made += len(data)
                 for out in self.outs:                    # every listener gets its copy
                     out[0].append(data)
                     out[1] += len(data)
+                    out[2]["maxq"] = max(out[2]["maxq"], out[1])
                     while out[1] > limit:                # a slow listener: drop its oldest
-                        out[1] -= len(out[0].popleft())
+                        n = len(out[0].popleft())
+                        out[1] -= n
+                        out[2]["dropped"] += n
                 self.audio_cv.notify_all()
+
+    def _debug(self):
+        t = time.monotonic()
+        while True:
+            time.sleep(DEBUG_S)
+            now = time.monotonic()
+            with self.audio_cv:
+                made, self.made = self.made, 0
+                lines = []
+                for i, out in enumerate(self.outs):
+                    st = out[2]
+                    ahead = st["sent"] / AUDIO_BYTES_S - (now - st["t0"]) if st["t0"] else 0
+                    lines.append(f"listener {i + 1}: ahead {ahead:+.2f} s, queue max "
+                                 f"{st['maxq'] / AUDIO_BYTES_S * 1000:.0f} ms, send max "
+                                 f"{st['maxw'] * 1000:.0f} ms, dropped "
+                                 f"{st['dropped'] / AUDIO_BYTES_S:.2f} s")
+                    st["maxq"] = st["maxw"] = 0
+            if made or lines:
+                log(f"debug: tuner made {made / AUDIO_BYTES_S:.3f} s of audio in {now - t:.3f} s")
+                for line in lines:
+                    log("debug: " + line)
+            t = now
 
     def _rds(self, gen, red):
         """redsea prints one JSON object per RDS group: keep the latest fields,
@@ -524,7 +559,8 @@ class Radio:
     def listen(self, write):
         """Send audio to one listener until it hangs up. Each listener has
         its own buffer, so MPD and a phone can listen at the same time."""
-        out = [collections.deque(), 0]      # from now on, not old audio
+        out = [collections.deque(), 0,      # from now on, not old audio
+               {"t0": 0.0, "sent": 0, "maxq": 0, "maxw": 0.0, "dropped": 0}]
         with self.audio_cv:
             self.outs.append(out)
         with self.lock:
@@ -548,7 +584,11 @@ class Radio:
                     out[1] = 0
                 if data:
                     last_audio = time.monotonic()
+                    if not out[2]["t0"]:
+                        out[2]["t0"] = last_audio    # ahead = sent - time since the first send
                     write(data)
+                    out[2]["sent"] += len(data)
+                    out[2]["maxw"] = max(out[2]["maxw"], time.monotonic() - last_audio)
                 else:
                     self.start()            # the tuner died or the stick came back
                     last_audio = time.monotonic()
