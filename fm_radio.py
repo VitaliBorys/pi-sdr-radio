@@ -69,6 +69,8 @@ BUFFER_S = 5.0               # audio kept for a listener that falls behind
 # A new listener first gets this much at once: the cushion that carries it
 # over Wi-Fi hiccups (the stream comes in real time, so a player could never
 # build one up by itself). It is also how much later than the air it plays.
+# While the tuner runs, the last this-much is kept, so a new listener gets it
+# at once; only after a start or a tune does it wait for it.
 PREBUFFER_S = float(os.environ.get("FM_PREBUFFER", "2"))
 # FM_DEBUG=1: every DEBUG_S, how much audio the tuner made (should be
 # DEBUG_S seconds: less = its clock is slow) and, per listener, how far
@@ -207,6 +209,8 @@ class Radio:
         self.procs = []
         self.gen = 0                 # pipeline generation: old threads stop on change
         self.outs = []               # one buffer per listener: [deque, bytes, stats]
+        self.recent = collections.deque()   # the last PREBUFFER_S of audio, for a new listener
+        self.recent_bytes = 0
         self.made = 0                # audio bytes from sox since the last debug line
         self.audio_cv = threading.Condition()
         self.listeners = 0
@@ -346,6 +350,9 @@ class Radio:
             threading.Thread(target=self._rds, args=(gen, red), daemon=True).start()
 
     def stop(self):
+        with self.audio_cv:
+            self.recent.clear()
+            self.recent_bytes = 0
         with self.lock:
             procs, self.procs = self.procs, []
             self.gen += 1
@@ -416,12 +423,22 @@ class Radio:
     def _audio(self, gen, sox):
         """sox's 48 kHz audio into the buffer the HTTP listener reads."""
         limit = int(BUFFER_S * AUDIO_BYTES_S)
+        keep = int(PREBUFFER_S * AUDIO_BYTES_S)
+        with self.audio_cv:                      # a new pipeline: nothing of the old station
+            self.recent.clear()
+            self.recent_bytes = 0
         while gen == self.gen:
             data = sox.stdout.read(CHUNK)
             if not data:
                 break
             with self.audio_cv:
+                if gen != self.gen:
+                    break
                 self.made += len(data)
+                self.recent.append(data)
+                self.recent_bytes += len(data)
+                while self.recent_bytes - len(self.recent[0]) >= keep:
+                    self.recent_bytes -= len(self.recent.popleft())
                 for out in self.outs:                    # every listener gets its copy
                     out[0].append(data)
                     out[1] += len(data)
@@ -634,6 +651,8 @@ class Radio:
         out = [collections.deque(), 0,      # from now on, not old audio
                {"t0": 0.0, "sent": 0, "maxq": 0, "maxw": 0.0, "dropped": 0}]
         with self.audio_cv:
+            out[0].extend(self.recent)      # the tuner runs: the cushion is there already
+            out[1] = self.recent_bytes
             self.outs.append(out)
         with self.lock:
             self.listeners += 1
@@ -799,6 +818,10 @@ class Handler(BaseHTTPRequestHandler):
             radio.listen(feed)
         finally:
             enc.kill()
+            try:
+                enc.stdin.close()
+            except OSError:              # it's gone with data unwritten: fine
+                pass
             enc.wait()
         log(f"listener left ({what})")
 

@@ -168,10 +168,16 @@ audio.addEventListener("playing", () => setState(""));
 audio.addEventListener("waiting", () => want && setState("Buffering…"));
 audio.addEventListener("error", () => reconnect("Connection lost"));
 audio.addEventListener("ended", () => reconnect("Stream ended"));
-audio.addEventListener("stalled", () => { if (want && audio.readyState < 3) reconnect("Stalled"); });
-setInterval(() => {               // stuck without an event: the clock doesn't move
-  if (want && !audio.paused && audio.readyState < 2) reconnect("No sound");
-}, 15000);
+// "stalled" isn't a reason: a live stream comes in real time, and after the
+// tuner starts or a tune the first sound takes a few seconds. What counts
+// is whether the sound moves on.
+let lastTime = -1, still = 0;
+setInterval(() => {
+  if (!want || audio.paused) { still = 0; return; }
+  still = audio.currentTime === lastTime ? still + 1 : 0;
+  lastTime = audio.currentTime;
+  if (still >= 4) { still = 0; reconnect("No sound"); }      // 20 s without moving on
+}, 5000);
 
 $("play").onclick = () => want ? stop() : start();
 

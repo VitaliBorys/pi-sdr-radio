@@ -68,7 +68,7 @@ after a change):
 |---|---|---|
 | `FM_PORT` | `8001` | HTTP port |
 | `FM_GAIN` | `30` | tuner gain, dB |
-| `FM_PREBUFFER` | `2` | seconds a new listener gets at once: its cushion against network hiccups (and its delay) |
+| `FM_PREBUFFER` | `2` | seconds a new listener gets at once: its cushion against network hiccups (and its delay). While the tuner runs the last this-much is kept, so a listener joining a station already on air starts at once; after a start or a tune it waits for it |
 | `FM_MPD` | `127.0.0.1:6600` | the MPD that plays the stream: after a restart of the service it is asked to play again if it was listening. Empty: off |
 | `FM_DEBUG` | off | `1`: every 10 s in the log, the audio the tuner made, and per listener how far ahead of real time it is, the longest send and what was dropped: to tell a slow clock from a stalling network |
 | `FM_CONFIG` | `~/.config/fm-radio` | station list, last frequency |
