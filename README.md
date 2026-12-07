@@ -3,7 +3,8 @@
 FM radio on an RTL-SDR stick, served over the network: stereo, RDS
 (station name, the song on air), a station scan. The sound is an HTTP
 stream, so [MPD](https://www.musicpd.org) — or a PC on the same network —
-plays it like internet radio. Meant for a Raspberry Pi with the stick
+plays it like internet radio; a phone gets a page of its own, with the
+stations and the song on air, in MP3, AAC or FLAC. Meant for a Raspberry Pi with the stick
 where the reception is good (a window, a balcony), the speakers elsewhere.
 
 It is the radio of [uno-q-mpd-spectrum](https://github.com/VitaliBorys/uno-q-mpd-spectrum)
@@ -30,7 +31,7 @@ Cortex-A53); a Raspberry Pi 5 (Raspberry Pi OS Lite 64-bit) is next.
 ## Setup
 
 ```sh
-sudo apt install git rtl-sdr sox python3-numpy
+sudo apt install git rtl-sdr sox python3-numpy ffmpeg   # ffmpeg: for the phone
 git clone https://github.com/VitaliBorys/pi-sdr-radio.git ~/pi-sdr-radio
 ```
 
@@ -76,7 +77,11 @@ after a change):
 
 | Path | |
 |---|---|
+| `/` | the page for a phone or a PC (below) |
 | `/fm` | the stream: raw PCM, `audio/L16;rate=48000;channels=2` (MPD's pcm decoder) |
+| `/fm.mp3?br=192` | the same in MP3, 64–320 kbit/s (default 192): any player, any browser |
+| `/fm.aac?br=128` | AAC (ADTS), 64–256 kbit/s (default 128) |
+| `/fm.flac` | lossless FLAC, ~0.7–0.9 Mbit/s: VLC, MPD; browsers may not take it as a stream |
 | `/tune?f=107.5` | tune to 107.5 MHz; the stream goes on after a short gap |
 | `/status` | JSON: `mhz`, `running`, `listeners`, `name` (from the station list), `ps` (RDS name), `rt` (radiotext), `artist`, `title`, `pi`, `stereo`, `pilot`, `snr` (pilot over the noise, dB), `blend` (0 mono .. 1 stereo), `scan` (progress or null) |
 | `/stations` | JSON: `[{"mhz": 107.5, "name": "RadioZET"}, ...]` |
@@ -90,6 +95,23 @@ The song on air comes from RadioText+ when a station sends it, else from
 the radiotext ("GRAMY: Artist - Title"; "next" and slogans are skipped).
 
 ## Listening
+
+### On a phone
+
+Open `http://<pi>:8001/` (by IP when away from home: the router's DNS name
+isn't known through a VPN). On an iPhone: Share → Add to Home Screen, and
+it opens like an app. The page has the stations, the song on air (RDS),
+play, and the quality: MP3 128 for mobile data (~58 MB an hour), up to
+FLAC at home. The lock screen shows the station and the song, and its
+skip buttons change the station. If the connection breaks (a phone moving
+between networks), the page connects again by itself.
+
+Each phone gets its own encoder (ffmpeg, a few % of a Pi 5 core), so each
+picks its own format; but there is one tuner: changing the station on the
+phone changes it for MPD at home too. Away from home, reach the Pi through
+a VPN into the home network; don't open the port to the internet.
+
+### MPD
 
 ```sh
 curl "http://<pi>:8001/tune?f=107.5"

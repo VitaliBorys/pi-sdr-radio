@@ -11,7 +11,10 @@ plays it like internet radio. Runs as the systemd service fm-radio
                             -> HTTP audio/L16 -> listeners
 
 HTTP on port 8001:
+    /                a page for a phone or a PC: stations, now playing, play
     /fm              the audio stream (MPD: http://<this machine>:8001/fm)
+    /fm.mp3?br=192   the same in MP3 (64..320 kbit/s), for phones and browsers;
+    /fm.aac?br=128   AAC (64..256); /fm.flac lossless. Needs ffmpeg
     /tune?f=107.5    switch to 107.5 MHz (the stream goes on)
     /status          JSON: frequency, RDS (station, artist, title), scan progress
     /stations        JSON: the station list
@@ -90,6 +93,18 @@ RESUME_S = 8                 # after a restart: how long to see MPD come back
 
 AUDIO_BYTES_S = AUDIO_RATE * 2 * CHANNELS
 MIME = f"audio/L16;rate={AUDIO_RATE};channels={CHANNELS}"   # raw PCM, MPD's pcm decoder
+
+# Compressed streams: one ffmpeg per listener, fed the same audio as /fm.
+# (format, MIME, ffmpeg arguments for a bitrate in kbit/s, default, max)
+CODECS = {
+    "mp3": ("audio/mpeg", lambda br: ["-c:a", "libmp3lame", "-b:a", f"{br}k", "-f", "mp3"], 192, 320),
+    "aac": ("audio/aac", lambda br: ["-c:a", "aac", "-b:a", f"{br}k", "-f", "adts"], 128, 256),
+    "flac": ("audio/flac", lambda br: ["-c:a", "flac", "-compression_level", "5", "-f", "flac"], 0, 0),
+}
+WEB = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+WEB_FILES = {"/": ("index.html", "text/html; charset=utf-8"),
+             "/icon.png": ("icon.png", "image/png"),
+             "/manifest.json": ("manifest.json", "application/manifest+json")}
 
 # Radiotext often rotates "now playing", "next" and a slogan. Only the first
 # is the song. RadioText+ (tags), when a station sends it, says it exactly.
@@ -687,6 +702,10 @@ class Handler(BaseHTTPRequestHandler):
             log("listener connected")
             radio.listen(lambda b: (self.wfile.write(b), self.wfile.flush()))
             log("listener left")
+        elif url.path.startswith("/fm.") and url.path[4:] in CODECS:
+            self._encoded(url.path[4:], parse_qs(url.query))
+        elif url.path in WEB_FILES:
+            self._file(*WEB_FILES[url.path])
         elif url.path == "/tune":
             try:
                 mhz = round(float(parse_qs(url.query)["f"][0]), 2)
@@ -706,6 +725,82 @@ class Handler(BaseHTTPRequestHandler):
             self._json({"started": started, **radio.status()})
         else:
             self._json({"error": "not found"}, 404)
+
+
+    def do_HEAD(self):
+        """Some players look before they listen: the type, no body."""
+        path = urlparse(self.path).path
+        mime = (MIME if path == "/fm" else
+                CODECS[path[4:]][0] if path.startswith("/fm.") and path[4:] in CODECS else
+                WEB_FILES[path][1] if path in WEB_FILES else None)
+        self.send_response(200 if mime else 404)
+        self.send_header("Content-Type", mime or "application/json")
+        self.end_headers()
+
+    def _file(self, name, mime):
+        try:
+            with open(os.path.join(WEB, name), "rb") as f:
+                body = f.read()
+        except OSError:
+            self._json({"error": "not found"}, 404)
+            return
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-cache")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _encoded(self, fmt, query):
+        """The stream through ffmpeg: ours goes into its stdin, what it makes
+        goes to the listener. Its own encoder per listener, so each picks a
+        format and bitrate, and each gets the format's header from the start."""
+        if not shutil.which("ffmpeg"):
+            self._json({"error": "ffmpeg not installed: sudo apt install ffmpeg"}, 501)
+            return
+        mime, args, default, top = CODECS[fmt]
+        try:
+            br = int(query.get("br", [default])[0])
+        except ValueError:
+            br = default
+        br = max(64, min(top, br)) if top else 0
+        enc = subprocess.Popen(
+            ["ffmpeg", "-loglevel", "error", "-f", "s16be", "-ar", str(AUDIO_RATE),
+             "-ac", str(CHANNELS), "-i", "pipe:0", *args(br), "-flush_packets", "1", "pipe:1"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+        self.send_response(200)
+        self.send_header("Content-Type", mime)
+        self.send_header("Cache-Control", "no-cache")
+        self.send_header("icy-name", "FM radio")
+        self.end_headers()
+        what = f"{fmt} {br} kbit/s" if br else fmt
+        log(f"listener connected ({what})")
+
+        def copy():
+            """ffmpeg -> the listener; when either ends, the other is ended."""
+            try:
+                while True:
+                    data = enc.stdout.read1(CHUNK)
+                    if not data:
+                        break
+                    self.wfile.write(data)
+                    self.wfile.flush()
+            except OSError:
+                pass
+            finally:
+                enc.kill()               # radio.listen sees a broken pipe and leaves
+
+        threading.Thread(target=copy, daemon=True).start()
+
+        def feed(b):
+            enc.stdin.write(b)
+            enc.stdin.flush()
+        try:
+            radio.listen(feed)
+        finally:
+            enc.kill()
+            enc.wait()
+        log(f"listener left ({what})")
 
 
 def on_sigterm(*_):

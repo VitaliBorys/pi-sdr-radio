@@ -11,6 +11,7 @@ for tool in rtl_fm rtl_power sox; do
     command -v $tool >/dev/null || { echo "$tool missing: sudo apt install rtl-sdr sox"; exit 1; }
 done
 command -v redsea >/dev/null || echo "note: redsea not found, no RDS (see README)"
+command -v ffmpeg >/dev/null || echo "note: ffmpeg not found, no MP3/AAC/FLAC for phones (sudo apt install ffmpeg)"
 python3 -c "import numpy" 2>/dev/null || echo "note: numpy not found, mono (sudo apt install python3-numpy)"
 id -nG "$USER_NAME" | grep -qw plugdev || { usermod -aG plugdev "$USER_NAME"; echo "added $USER_NAME to plugdev"; }
 
