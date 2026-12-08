@@ -81,7 +81,7 @@ after a change):
 | `/fm` | the stream: raw PCM, `audio/L16;rate=48000;channels=2` (MPD's pcm decoder) |
 | `/fm.mp3?br=192` | the same in MP3, 64–320 kbit/s (default 192): any player, any browser |
 | `/fm.aac?br=128` | AAC (ADTS), 64–256 kbit/s (default 128) |
-| `/fm.flac` | lossless FLAC, ~0.7–0.9 Mbit/s: VLC, MPD; browsers may not take it as a stream |
+| `/fm.flac` | lossless FLAC, ~0.7–0.9 Mbit/s: VLC, MPD, Chrome and Firefox on a computer; not an iPhone (its browsers play FLAC files, not a FLAC stream), so the page offers no FLAC there |
 | `/tune?f=107.5` | tune to 107.5 MHz; the stream goes on after a short gap |
 | `/status` | JSON: `mhz`, `running`, `listeners`, `name` (from the station list), `ps` (RDS name), `rt` (radiotext), `artist`, `title`, `pi`, `stereo`, `pilot`, `snr` (pilot over the noise, dB), `blend` (0 mono .. 1 stereo), `scan` (progress or null) |
 | `/stations` | JSON: `[{"mhz": 107.5, "name": "RadioZET"}, ...]` |

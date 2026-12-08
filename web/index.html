@@ -136,6 +136,14 @@ const audio = $("audio");
 let stations = [], status = {}, want = false, retry = null, scanSure = null, lastMeta = "";
 
 function store(k, v) { try { v === undefined ? 0 : localStorage.setItem(k, v); return localStorage.getItem(k); } catch (e) { return null; } }
+// An iPhone (any browser on it is Safari inside) plays FLAC files but not a
+// FLAC stream: no FLAC there; one chosen before becomes MP3 320.
+const IOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+  (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+if (IOS) {
+  $("quality").querySelector('option[value^="flac"]').remove();
+  if ((store("quality") || "").startsWith("flac")) store("quality", "mp3:320");
+}
 $("quality").value = store("quality") || "mp3:192";
 
 // Volume: a page may set it on a computer; an iPhone keeps it to its buttons
