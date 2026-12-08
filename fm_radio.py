@@ -91,6 +91,11 @@ SCAN_PS_SURE = 4             # after SCAN_MIN_S: the same one name this many tim
 
 CHANNELS = 2 if StereoDecoder else 1
 STREAM_PATH = f":{PORT}/fm"   # MPD's queue has http://<this machine>:<port>/fm
+# A listener that takes nothing for this long is gone: a phone that lost its
+# network or a laptop gone to sleep never says goodbye, and without this the
+# tuner would run on for the 15-20 min Linux takes to give the connection up.
+# Not shorter: MPD on a stalling Wi-Fi must ride out its stalls.
+SEND_TIMEOUT_S = 60
 RESUME_S = 8                 # after a restart: how long to see MPD come back
 
 AUDIO_BYTES_S = AUDIO_RATE * 2 * CHANNELS
@@ -712,6 +717,14 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlparse(self.path)
+        if url.path == "/fm" or url.path.startswith("/fm."):
+            # A write stuck this long fails; and the kernel drops the
+            # connection when what it sent goes unacknowledged this long (a
+            # listener gone without a word), however big the send buffer.
+            self.connection.settimeout(SEND_TIMEOUT_S)
+            if hasattr(socket, "TCP_USER_TIMEOUT"):
+                self.connection.setsockopt(socket.IPPROTO_TCP, socket.TCP_USER_TIMEOUT,
+                                           SEND_TIMEOUT_S * 1000)
         if url.path == "/fm":
             self.send_response(200)
             self.send_header("Content-Type", MIME)

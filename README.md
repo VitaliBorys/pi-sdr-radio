@@ -102,9 +102,13 @@ Open `http://<pi>:8001/` (by IP when away from home: the router's DNS name
 isn't known through a VPN). On an iPhone: Share → Add to Home Screen, and
 it opens like an app. The page has the stations, the song on air (RDS),
 play, and the quality: MP3 128 for mobile data (~58 MB an hour), up to
-FLAC at home. The lock screen shows the station and the song, and its
+FLAC at home, and a volume slider on a computer (an iPhone keeps volume to
+its buttons). The lock screen shows the station and the song, and its
 skip buttons change the station. If the connection breaks (a phone moving
 between networks), the page connects again by itself.
+
+A listener that takes nothing for 60 s (a phone gone out of range, a
+laptop asleep) is dropped, so the tuner doesn't run on for nobody.
 
 Each phone gets its own encoder (ffmpeg, a few % of a Pi 5 core), so each
 picks its own format; but there is one tuner: changing the station on the

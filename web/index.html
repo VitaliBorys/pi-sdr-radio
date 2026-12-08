@@ -58,6 +58,10 @@
     color: #1a1208; border: 0; }
   .play.playing { background: var(--panel); color: var(--amber); border: 1px solid var(--amber-dim); }
   .step { width: 58px; height: 58px; font-size: 22px; }
+  .volume { display: flex; align-items: center; gap: 12px; margin-top: 12px; padding: 0 4px; }
+  .volume span { color: var(--dim); font-size: 13px; width: 2.2em; text-align: right;
+    font-family: var(--mono); }
+  .volume input { flex: 1; accent-color: var(--amber); height: 28px; }
   .state { color: var(--dim); font-size: 13px; margin: 8px 2px 0; min-height: 1.3em; }
 
   h2 { font-size: 13px; font-weight: 600; letter-spacing: .08em; text-transform: uppercase;
@@ -97,6 +101,11 @@
     <button class="play" id="play">Play</button>
     <button class="step" id="next" aria-label="Next station">›</button>
   </div>
+  <div class="volume" id="volumeRow" hidden>
+    <label for="volume" style="color:var(--dim)">Vol</label>
+    <input type="range" id="volume" min="0" max="100" step="1">
+    <span id="volumeVal"></span>
+  </div>
   <div class="state" id="state"></div>
 
   <h2>Stations</h2>
@@ -128,6 +137,25 @@ let stations = [], status = {}, want = false, retry = null, scanSure = null, las
 
 function store(k, v) { try { v === undefined ? 0 : localStorage.setItem(k, v); return localStorage.getItem(k); } catch (e) { return null; } }
 $("quality").value = store("quality") || "mp3:192";
+
+// Volume: a page may set it on a computer; an iPhone keeps it to its buttons
+// (the value doesn't stick), so there the slider stays hidden.
+audio.volume = 0.5;
+if (audio.volume === 0.5) {
+  const v = +(store("volume") || 80);
+  $("volume").value = v;
+  audio.volume = v / 100;
+  $("volumeVal").textContent = v;
+  $("volumeRow").hidden = false;
+  $("volume").oninput = () => {
+    const v = +$("volume").value;
+    audio.volume = v / 100;
+    $("volumeVal").textContent = v;
+    store("volume", v);
+  };
+} else {
+  audio.volume = 1;
+}
 
 async function api(path) {
   const r = await fetch(path, { cache: "no-store" });
