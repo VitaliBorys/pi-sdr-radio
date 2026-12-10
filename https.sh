@@ -38,12 +38,35 @@ case "$(uname -m)" in
     *) echo "unknown machine $(uname -m)"; exit 1 ;;
 esac
 
-# --- Caddy with the provider's module (Debian's caddy has no DNS modules)
+# --- Caddy with the provider's module (Debian's caddy has no DNS modules).
+# caddyserver.com builds one to order, for the modules it lists; the others
+# (dynv6 among them) are built here with xcaddy, in a few minutes.
+build_caddy() {
+    local go_arch work
+    case "$ARCH" in armv7) go_arch=armv6l ;; *) go_arch=$ARCH ;; esac
+    if ! /usr/local/go/bin/go version >/dev/null 2>&1; then
+        local v
+        v=$(curl -fsSL 'https://go.dev/VERSION?m=text' | head -1)
+        echo "installing $v (Debian's Go is too old for Caddy)..."
+        curl -fsSL "https://go.dev/dl/$v.linux-$go_arch.tar.gz" | tar -C /usr/local -xz
+    fi
+    work=$(mktemp -d)
+    export PATH="/usr/local/go/bin:$work/bin:$PATH" GOPATH="$work/go" GOCACHE="$work/cache" GOBIN="$work/bin"
+    echo "building Caddy with the $DNS module (a few minutes)..."
+    go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
+    (cd "$work" && xcaddy build --with "github.com/caddy-dns/$DNS" --output "$work/caddy")
+    install -m 755 "$work/caddy" /usr/local/bin/caddy
+    chmod -R u+w "$work"; rm -rf "$work"
+}
 if ! /usr/local/bin/caddy list-modules 2>/dev/null | grep -q "dns.providers.$DNS"; then
     echo "downloading Caddy with the $DNS module..."
-    curl -fsSL -o /tmp/caddy \
-        "https://caddyserver.com/api/download?os=linux&arch=$ARCH&p=github.com%2Fcaddy-dns%2F$DNS"
-    install -m 755 /tmp/caddy /usr/local/bin/caddy
+    if curl -fsSL -o /tmp/caddy \
+        "https://caddyserver.com/api/download?os=linux&arch=$ARCH&p=github.com%2Fcaddy-dns%2F$DNS" 2>/dev/null; then
+        install -m 755 /tmp/caddy /usr/local/bin/caddy
+    else
+        echo "caddyserver.com doesn't build it"
+        build_caddy
+    fi
     rm -f /tmp/caddy
 fi
 /usr/local/bin/caddy version
