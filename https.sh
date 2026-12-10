@@ -50,13 +50,20 @@ build_caddy() {
         echo "installing $v (Debian's Go is too old for Caddy)..."
         curl -fsSL "https://go.dev/dl/$v.linux-$go_arch.tar.gz" | tar -C /usr/local -xz
     fi
-    work=$(mktemp -d)
-    export PATH="/usr/local/go/bin:$work/bin:$PATH" GOPATH="$work/go" GOCACHE="$work/cache" GOBIN="$work/bin"
+    # On the card, not in /tmp: there /tmp lives in RAM, and a build of Caddy
+    # wants a gigabyte or more. Cleared afterwards, failed or not.
+    work=$(mktemp -d -p /var/tmp caddy-build.XXXX)
+    trap 'chmod -R u+w "$work" 2>/dev/null; rm -rf "$work"' EXIT
+    mkdir -p "$work/tmp"
+    export PATH="/usr/local/go/bin:$work/bin:$PATH" GOPATH="$work/go" GOCACHE="$work/cache" \
+        GOBIN="$work/bin" TMPDIR="$work/tmp" GOTMPDIR="$work/tmp"
+    local free
+    free=$(df -Pm /var/tmp | awk 'NR==2 {print $4}')
+    [ "$free" -gt 2500 ] || { echo "only ${free} MB free on the card; a build wants ~2.5 GB"; exit 1; }
     echo "building Caddy with the $DNS module (a few minutes)..."
     go install github.com/caddyserver/xcaddy/cmd/xcaddy@latest
     (cd "$work" && xcaddy build --with "github.com/caddy-dns/$DNS" --output "$work/caddy")
     install -m 755 "$work/caddy" /usr/local/bin/caddy
-    chmod -R u+w "$work"; rm -rf "$work"
 }
 if ! /usr/local/bin/caddy list-modules 2>/dev/null | grep -q "dns.providers.$DNS"; then
     echo "downloading Caddy with the $DNS module..."
