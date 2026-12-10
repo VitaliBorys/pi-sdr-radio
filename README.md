@@ -120,13 +120,14 @@ a VPN into the home network; don't open the port to the internet.
 The page works over plain HTTP; with HTTPS a browser stops calling it
 insecure and offers to install it as an app. `https.sh` puts
 [Caddy](https://caddyserver.com) in front of the service with a real Let's
-Encrypt certificate for a free name at [deSEC](https://desec.io):
+Encrypt certificate for a free name at [dynv6](https://dynv6.com) (or
+[deSEC](https://desec.io), when it takes new names again):
 
-1. At desec.io: sign up, take a name like `myradio.dedyn.io`, give it an A
-   record with the Pi's address *in the home network* (say 192.168.0.229),
-   and make an API token.
+1. At dynv6.com: sign up, create a zone like `myradio.dynv6.net`, set its
+   IPv4 address to the Pi's address *in the home network* (say
+   192.168.0.229), and copy the HTTP token (Keys → HTTP Tokens).
 2. Fix that address for the Pi in the router (a DHCP reservation).
-3. `sudo ./https.sh myradio.dedyn.io` (asks for the token).
+3. `sudo ./https.sh myradio.dynv6.net` (asks for the token).
 
 The certificate comes through DNS: nothing opens on the router, the Pi
 stays out of reach from the internet. The name gives a home address, so it
